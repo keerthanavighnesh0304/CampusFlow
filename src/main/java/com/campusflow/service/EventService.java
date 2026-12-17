@@ -1,35 +1,36 @@
 package com.campusflow.service;
 
+import com.campusflow.dao.EventDAO;
 import com.campusflow.exception.ResourceNotFoundException;
 import com.campusflow.exception.ValidationException;
 import com.campusflow.model.Event;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
- * Manages campus event creation, updates, listing, and keyword search using in-memory storage.
+ * Manages campus event creation, updates, listing, and keyword search backed by {@link EventDAO}.
  */
 public class EventService {
 
-    private final Map<Integer, Event> eventsById = new HashMap<>();
+    private final EventDAO eventDAO;
     private final AdminService adminService;
-    private int nextId = 1;
 
     public EventService() {
-        this(null);
+        this(new EventDAO(), null);
     }
 
     public EventService(AdminService adminService) {
+        this(new EventDAO(), adminService);
+    }
+
+    public EventService(EventDAO eventDAO, AdminService adminService) {
+        this.eventDAO = eventDAO;
         this.adminService = adminService;
     }
 
     /**
-     * Creates and stores a new campus event after validating its metadata and capacity.
+     * Creates and persists a new campus event after validating its metadata and capacity.
      */
     public Event createEvent(String title, String description, String venue,
                              LocalDateTime eventDate, int capacity, int adminId) {
@@ -41,17 +42,14 @@ public class EventService {
         validateAdminId(adminId);
 
         Event event = new Event(
-                nextId++,
                 cleanTitle,
                 cleanDescription,
                 cleanVenue,
                 eventDate,
                 capacity,
-                adminId,
-                LocalDateTime.now()
+                adminId
         );
-        eventsById.put(event.getId(), event);
-        return event;
+        return eventDAO.save(event);
     }
 
     /**
@@ -84,7 +82,7 @@ public class EventService {
         existing.setVenue(cleanVenue);
         existing.setEventDate(eventDate);
         existing.setCapacity(capacity);
-        return existing;
+        return eventDAO.update(existing);
     }
 
     /**
@@ -94,20 +92,15 @@ public class EventService {
         if (eventId <= 0) {
             throw new ResourceNotFoundException("Event ID must be positive: " + eventId);
         }
-        Event event = eventsById.get(eventId);
-        if (event == null) {
-            throw new ResourceNotFoundException("Event not found with ID: " + eventId);
-        }
-        return event;
+        return eventDAO.findById(eventId)
+                .orElseThrow(() -> new ResourceNotFoundException("Event not found with ID: " + eventId));
     }
 
     /**
-     * Returns all events sorted chronologically by event date and then ID.
+     * Returns all events ordered chronologically by event date and then ID.
      */
     public List<Event> getAllEvents() {
-        List<Event> events = new ArrayList<>(eventsById.values());
-        events.sort(Comparator.comparing(Event::getEventDate).thenComparingInt(Event::getId));
-        return events;
+        return eventDAO.findAll();
     }
 
     /**
@@ -115,22 +108,9 @@ public class EventService {
      */
     public List<Event> searchEvents(String keyword) {
         if (keyword == null || keyword.isBlank()) {
-            return getAllEvents();
+            return eventDAO.findAll();
         }
-        String normalized = keyword.trim().toLowerCase();
-        List<Event> matches = new ArrayList<>();
-        for (Event event : getAllEvents()) {
-            if (containsIgnoreCase(event.getTitle(), normalized)
-                    || containsIgnoreCase(event.getDescription(), normalized)
-                    || containsIgnoreCase(event.getVenue(), normalized)) {
-                matches.add(event);
-            }
-        }
-        return matches;
-    }
-
-    private boolean containsIgnoreCase(String field, String normalizedQuery) {
-        return field != null && field.toLowerCase().contains(normalizedQuery);
+        return eventDAO.search(keyword);
     }
 
     private String requireNonBlank(String value, String fieldName) {

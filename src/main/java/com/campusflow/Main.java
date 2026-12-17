@@ -1,5 +1,6 @@
 package com.campusflow;
 
+import com.campusflow.app.AppContext;
 import com.campusflow.exception.CampusFlowException;
 import com.campusflow.model.Admin;
 import com.campusflow.model.Event;
@@ -9,44 +10,89 @@ import com.campusflow.service.AdminService;
 import com.campusflow.service.EventService;
 import com.campusflow.service.RegistrationService;
 import com.campusflow.service.StudentService;
+import com.campusflow.ui.MainFrame;
+import com.campusflow.ui.util.UiTheme;
+
+import javax.swing.SwingUtilities;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Scanner;
 
 /**
  * Console entry point for CampusFlow. Handles menu navigation and input/output,
- * delegating all business rules and state changes to the service layer.
+ * delegating all business rules and persistence to the service and DAO layers.
  */
 public class Main {
 
     private static final DateTimeFormatter DATE_TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
     private final Scanner scanner;
+    private final AppContext appContext;
     private final StudentService studentService;
     private final AdminService adminService;
     private final EventService eventService;
     private final RegistrationService registrationService;
 
     public Main() {
+        this(new AppContext());
+    }
+
+    public Main(AppContext appContext) {
         this.scanner = new Scanner(System.in);
-        this.studentService = new StudentService();
-        this.adminService = new AdminService();
-        this.eventService = new EventService(adminService);
-        this.registrationService = new RegistrationService(studentService, eventService);
+        this.appContext = appContext;
+        this.studentService = appContext.getStudentService();
+        this.adminService = appContext.getAdminService();
+        this.eventService = appContext.getEventService();
+        this.registrationService = appContext.getRegistrationService();
     }
 
     public static void main(String[] args) {
-        new Main().run();
+        if (isConsoleMode(args)) {
+            launchConsole();
+            return;
+        }
+        launchSwing();
+    }
+
+    static boolean isConsoleMode(String[] args) {
+        if (args == null) {
+            return false;
+        }
+        for (String arg : args) {
+            if ("--console".equalsIgnoreCase(arg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void launchSwing() {
+        AppContext context = new AppContext();
+        SwingUtilities.invokeLater(() -> {
+            UiTheme.initLookAndFeel();
+            MainFrame frame = new MainFrame(context);
+            frame.setVisible(true);
+            frame.initializeAsync();
+        });
+    }
+
+    private static void launchConsole() {
+        new Main(new AppContext()).run();
     }
 
     public void run() {
         System.out.println("============================================");
         System.out.println("   Welcome to CampusFlow Event System");
         System.out.println("============================================");
+
+        if (!initializeDatabase()) {
+            return;
+        }
 
         boolean running = true;
         while (running) {
@@ -65,6 +111,16 @@ public class Main {
                 }
                 default -> System.out.println("Invalid option. Please try again.");
             }
+        }
+    }
+
+    private boolean initializeDatabase() {
+        try {
+            appContext.initializeDatabase();
+            return true;
+        } catch (CampusFlowException ex) {
+            System.out.println("Database initialization error: " + ex.getMessage());
+            return false;
         }
     }
 
@@ -223,15 +279,23 @@ public class Main {
 
     private void displayAllEvents() {
         System.out.println("\n--- Available Events ---");
-        List<Event> events = eventService.getAllEvents();
-        printEventList(events);
+        try {
+            List<Event> events = eventService.getAllEvents();
+            printEventList(events);
+        } catch (CampusFlowException ex) {
+            System.out.println("Error loading events: " + ex.getMessage());
+        }
     }
 
     private void handleSearchEvents() {
         System.out.println("\n--- Search Events ---");
         String keyword = readLine("Enter keyword (title, description, or venue): ");
-        List<Event> results = eventService.searchEvents(keyword);
-        printEventList(results);
+        try {
+            List<Event> results = eventService.searchEvents(keyword);
+            printEventList(results);
+        } catch (CampusFlowException ex) {
+            System.out.println("Search failed: " + ex.getMessage());
+        }
     }
 
     private void handleEventRegistration(Student student) {
@@ -258,19 +322,23 @@ public class Main {
 
     private void displayStudentRegistrations(Student student) {
         System.out.println("\n--- My Registrations ---");
-        List<Registration> registrations = registrationService.getRegistrationsForStudent(student.getId());
-        if (registrations.isEmpty()) {
-            System.out.println("You have no event registrations.");
-            return;
-        }
-        for (Registration registration : registrations) {
-            Event event = eventService.getEventById(registration.getEventId());
-            System.out.printf("Reg #%d | Event #%d: %s | %s | Status: %s%n",
-                    registration.getId(),
-                    event.getId(),
-                    event.getTitle(),
-                    event.getEventDate().format(DATE_TIME_FORMAT),
-                    registration.getStatus());
+        try {
+            List<Registration> registrations = registrationService.getRegistrationsForStudent(student.getId());
+            if (registrations.isEmpty()) {
+                System.out.println("You have no event registrations.");
+                return;
+            }
+            for (Registration registration : registrations) {
+                Event event = eventService.getEventById(registration.getEventId());
+                System.out.printf("Reg #%d | Event #%d: %s | %s | Status: %s%n",
+                        registration.getId(),
+                        event.getId(),
+                        event.getTitle(),
+                        event.getEventDate().format(DATE_TIME_FORMAT),
+                        registration.getStatus());
+            }
+        } catch (CampusFlowException ex) {
+            System.out.println("Error loading registrations: " + ex.getMessage());
         }
     }
 
@@ -300,20 +368,24 @@ public class Main {
 
     private void displayMostPopularEvent() {
         System.out.println("\n--- Most Popular Event ---");
-        Optional<Event> popular = registrationService.getMostPopularEvent();
-        if (popular.isEmpty()) {
-            System.out.println("No confirmed event registrations yet.");
-            return;
+        try {
+            Optional<Event> popular = registrationService.getMostPopularEvent();
+            if (popular.isEmpty()) {
+                System.out.println("No confirmed event registrations yet.");
+                return;
+            }
+            Event event = popular.get();
+            int count = registrationService.getConfirmedCount(event.getId());
+            System.out.printf("Event #%d: %s | Venue: %s | Date: %s | Registered: %d/%d%n",
+                    event.getId(),
+                    event.getTitle(),
+                    event.getVenue(),
+                    event.getEventDate().format(DATE_TIME_FORMAT),
+                    count,
+                    event.getCapacity());
+        } catch (CampusFlowException ex) {
+            System.out.println("Error finding most popular event: " + ex.getMessage());
         }
-        Event event = popular.get();
-        int count = registrationService.getConfirmedCount(event.getId());
-        System.out.printf("Event #%d: %s | Venue: %s | Date: %s | Registered: %d/%d%n",
-                event.getId(),
-                event.getTitle(),
-                event.getVenue(),
-                event.getEventDate().format(DATE_TIME_FORMAT),
-                count,
-                event.getCapacity());
     }
 
     private void printEventList(List<Event> events) {
@@ -321,9 +393,10 @@ public class Main {
             System.out.println("No events found.");
             return;
         }
+        Map<Integer, Integer> confirmedCounts = registrationService.getConfirmedCountsByEvent();
         for (Event event : events) {
-            int confirmed = registrationService.getConfirmedCount(event.getId());
-            int remaining = registrationService.getRemainingCapacity(event.getId());
+            int confirmed = confirmedCounts.getOrDefault(event.getId(), 0);
+            int remaining = Math.max(0, event.getCapacity() - confirmed);
             System.out.printf("ID %d | %s | Venue: %s | Date: %s | Seats: %d/%d (%d left)%n",
                     event.getId(),
                     event.getTitle(),

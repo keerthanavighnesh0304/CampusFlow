@@ -30,10 +30,17 @@ class RegistrationServiceTest {
 
     @BeforeEach
     void setUp() {
-        studentService = new StudentService();
-        AdminService adminService = new AdminService();
-        eventService = new EventService(adminService);
-        registrationService = new RegistrationService(studentService, eventService);
+        InMemoryTestDaos.InMemoryStudentDAO studentDAO = new InMemoryTestDaos.InMemoryStudentDAO();
+        InMemoryTestDaos.InMemoryAdminDAO adminDAO = new InMemoryTestDaos.InMemoryAdminDAO();
+        InMemoryTestDaos.InMemoryEventDAO eventDAO = new InMemoryTestDaos.InMemoryEventDAO();
+        InMemoryTestDaos.InMemoryRegistrationDAO registrationDAO =
+                new InMemoryTestDaos.InMemoryRegistrationDAO(studentDAO, eventDAO);
+
+        studentService = new StudentService(studentDAO);
+        AdminService adminService = new AdminService(adminDAO);
+        adminService.ensureDefaultAdminExists();
+        eventService = new EventService(eventDAO, adminService);
+        registrationService = new RegistrationService(studentService, eventService, registrationDAO);
 
         alice = studentService.registerStudent("Alice", "alice@campus.edu", "pass123", "CS");
         bob = studentService.registerStudent("Bob", "bob@campus.edu", "pass123", "ECE");

@@ -1,32 +1,35 @@
 package com.campusflow.service;
 
+import com.campusflow.dao.StudentDAO;
 import com.campusflow.exception.AuthenticationException;
 import com.campusflow.exception.ResourceNotFoundException;
 import com.campusflow.exception.ValidationException;
 import com.campusflow.model.Student;
 import com.campusflow.util.PasswordUtil;
 
-import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * Handles student registration, authentication, and lookup using in-memory collections.
+ * Handles student registration, authentication, and lookup backed by {@link StudentDAO}.
  */
 public class StudentService {
 
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
     private static final int MIN_PASSWORD_LENGTH = 6;
 
-    private final Map<Integer, Student> studentsById = new HashMap<>();
-    private final Map<String, Student> studentsByEmail = new HashMap<>();
-    private int nextId = 1;
+    private final StudentDAO studentDAO;
+
+    public StudentService() {
+        this(new StudentDAO());
+    }
+
+    public StudentService(StudentDAO studentDAO) {
+        this.studentDAO = studentDAO;
+    }
 
     /**
-     * Registers a new student after validating profile fields and email uniqueness.
+     * Registers a new student after validating profile fields, email uniqueness, and password strength.
      */
     public Student registerStudent(String name, String email, String password, String department) {
         String cleanName = requireNonBlank(name, "Student name");
@@ -34,21 +37,17 @@ public class StudentService {
         validatePassword(password);
         String cleanDepartment = requireNonBlank(department, "Department");
 
-        if (studentsByEmail.containsKey(normalizedEmail)) {
+        if (studentDAO.findByEmail(normalizedEmail).isPresent()) {
             throw new ValidationException("A student with email '" + normalizedEmail + "' is already registered.");
         }
 
         Student student = new Student(
-                nextId++,
                 cleanName,
                 normalizedEmail,
                 PasswordUtil.hash(password),
-                cleanDepartment,
-                LocalDateTime.now()
+                cleanDepartment
         );
-        studentsById.put(student.getId(), student);
-        studentsByEmail.put(normalizedEmail, student);
-        return student;
+        return studentDAO.save(student);
     }
 
     /**
@@ -60,8 +59,10 @@ public class StudentService {
         }
 
         String normalizedEmail = email.trim().toLowerCase();
-        Student student = studentsByEmail.get(normalizedEmail);
-        if (student == null || !PasswordUtil.verify(password, student.getPasswordHash())) {
+        Student student = studentDAO.findByEmail(normalizedEmail)
+                .orElseThrow(() -> new AuthenticationException("Invalid student email or password."));
+
+        if (!PasswordUtil.verify(password, student.getPasswordHash())) {
             throw new AuthenticationException("Invalid student email or password.");
         }
         return student;
@@ -74,18 +75,15 @@ public class StudentService {
         if (studentId <= 0) {
             throw new ResourceNotFoundException("Student ID must be positive: " + studentId);
         }
-        Student student = studentsById.get(studentId);
-        if (student == null) {
-            throw new ResourceNotFoundException("Student not found with ID: " + studentId);
-        }
-        return student;
+        return studentDAO.findById(studentId)
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found with ID: " + studentId));
     }
 
     /**
      * Returns all registered students.
      */
     public List<Student> getAllStudents() {
-        return new ArrayList<>(studentsById.values());
+        return studentDAO.findAll();
     }
 
     private String requireNonBlank(String value, String fieldName) {

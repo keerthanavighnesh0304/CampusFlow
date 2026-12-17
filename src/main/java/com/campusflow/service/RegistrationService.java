@@ -1,98 +1,50 @@
 package com.campusflow.service;
 
-import com.campusflow.exception.DuplicateRegistrationException;
-import com.campusflow.exception.EventFullException;
+import com.campusflow.dao.RegistrationDAO;
 import com.campusflow.exception.ResourceNotFoundException;
 import com.campusflow.model.Event;
 import com.campusflow.model.Registration;
 import com.campusflow.model.Student;
 
-import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
- * Coordinates event registration, cancellation, duplicate prevention, capacity enforcement,
- * participant listings, and event popularity queries.
+ * Coordinates event registration, cancellation, capacity queries, participant listings,
+ * and popularity calculation using {@link RegistrationDAO} for transactional persistence.
  */
 public class RegistrationService {
 
     private final StudentService studentService;
     private final EventService eventService;
-
-    private final Map<Integer, Registration> registrationsById = new HashMap<>();
-    private final Map<Integer, List<Registration>> registrationsByEventId = new HashMap<>();
-    private final Map<Integer, Set<Integer>> activeStudentIdsByEvent = new HashMap<>();
-    private int nextId = 1;
+    private final RegistrationDAO registrationDAO;
 
     public RegistrationService(StudentService studentService, EventService eventService) {
+        this(studentService, eventService, new RegistrationDAO());
+    }
+
+    public RegistrationService(StudentService studentService, EventService eventService, RegistrationDAO registrationDAO) {
         this.studentService = studentService;
         this.eventService = eventService;
+        this.registrationDAO = registrationDAO;
     }
 
     /**
-     * Registers a student for an event after validating student existence, event existence,
-     * duplicate registration rules, and remaining event capacity.
+     * Atomically registers a student for an event within a database transaction.
      */
     public Registration registerForEvent(int studentId, int eventId) {
-        studentService.getStudentById(studentId);
-        Event event = eventService.getEventById(eventId);
-
-        Set<Integer> activeStudentIds = activeStudentIdsByEvent.computeIfAbsent(eventId, k -> new HashSet<>());
-        if (activeStudentIds.contains(studentId)) {
-            throw new DuplicateRegistrationException(
-                    "Student " + studentId + " is already registered for event " + eventId + ".");
-        }
-
-        if (activeStudentIds.size() >= event.getCapacity()) {
-            throw new EventFullException(
-                    "Event '" + event.getTitle() + "' has reached its full capacity of " + event.getCapacity() + ".");
-        }
-
-        Registration registration = findExistingRegistration(studentId, eventId);
-        if (registration != null) {
-            registration.setStatus(Registration.Status.CONFIRMED);
-            registration.setRegisteredAt(LocalDateTime.now());
-        } else {
-            registration = new Registration(
-                    nextId++,
-                    studentId,
-                    eventId,
-                    Registration.Status.CONFIRMED,
-                    LocalDateTime.now()
-            );
-            registrationsById.put(registration.getId(), registration);
-            registrationsByEventId.computeIfAbsent(eventId, k -> new ArrayList<>()).add(registration);
-        }
-
-        activeStudentIds.add(studentId);
-        return registration;
+        validatePositiveIds(studentId, eventId);
+        return registrationDAO.registerStudent(studentId, eventId);
     }
 
     /**
-     * Cancels an active registration for the specified student and event.
+     * Cancels an active confirmed registration within a database transaction.
      */
     public Registration cancelRegistration(int studentId, int eventId) {
-        studentService.getStudentById(studentId);
-        eventService.getEventById(eventId);
-
-        Registration activeRegistration = findActiveRegistration(studentId, eventId);
-        if (activeRegistration == null) {
-            throw new ResourceNotFoundException(
-                    "No active registration found for student " + studentId + " and event " + eventId + ".");
-        }
-
-        activeRegistration.setStatus(Registration.Status.CANCELLED);
-        Set<Integer> activeStudentIds = activeStudentIdsByEvent.get(eventId);
-        if (activeStudentIds != null) {
-            activeStudentIds.remove(studentId);
-        }
-        return activeRegistration;
+        validatePositiveIds(studentId, eventId);
+        return registrationDAO.cancelRegistration(studentId, eventId);
     }
 
     /**
@@ -100,8 +52,7 @@ public class RegistrationService {
      */
     public int getConfirmedCount(int eventId) {
         eventService.getEventById(eventId);
-        Set<Integer> activeStudentIds = activeStudentIdsByEvent.get(eventId);
-        return activeStudentIds == null ? 0 : activeStudentIds.size();
+        return registrationDAO.countConfirmedByEventId(eventId);
     }
 
     /**
@@ -109,7 +60,8 @@ public class RegistrationService {
      */
     public int getRemainingCapacity(int eventId) {
         Event event = eventService.getEventById(eventId);
-        return Math.max(0, event.getCapacity() - getConfirmedCount(eventId));
+        int confirmed = registrationDAO.countConfirmedByEventId(eventId);
+        return Math.max(0, event.getCapacity() - confirmed);
     }
 
     /**
@@ -117,13 +69,7 @@ public class RegistrationService {
      */
     public List<Registration> getRegistrationsForStudent(int studentId) {
         studentService.getStudentById(studentId);
-        List<Registration> result = new ArrayList<>();
-        for (Registration registration : registrationsById.values()) {
-            if (registration.getStudentId() == studentId) {
-                result.add(registration);
-            }
-        }
-        return result;
+        return registrationDAO.findByStudentId(studentId);
     }
 
     /**
@@ -131,58 +77,34 @@ public class RegistrationService {
      */
     public List<Student> getRegisteredParticipants(int eventId) {
         eventService.getEventById(eventId);
-        Set<Integer> activeStudentIds = activeStudentIdsByEvent.getOrDefault(eventId, Set.of());
-        List<Student> participants = new ArrayList<>();
-        for (Integer studentId : activeStudentIds) {
-            participants.add(studentService.getStudentById(studentId));
-        }
-        return participants;
+        return registrationDAO.findConfirmedParticipantsByEventId(eventId);
     }
 
     /**
      * Returns a map of event ID to confirmed participant count across all events.
      */
     public Map<Integer, Integer> getConfirmedCountsByEvent() {
+        Map<Integer, Integer> grouped = registrationDAO.countConfirmedGroupedByEvent();
         Map<Integer, Integer> counts = new HashMap<>();
         for (Event event : eventService.getAllEvents()) {
-            counts.put(event.getId(), getConfirmedCount(event.getId()));
+            counts.put(event.getId(), grouped.getOrDefault(event.getId(), 0));
         }
         return counts;
     }
 
     /**
-     * Finds the event with the highest number of confirmed registrations, if at least one exists.
+     * Returns the event with the highest number of confirmed registrations, if at least one exists.
      */
     public Optional<Event> getMostPopularEvent() {
-        Map<Integer, Integer> counts = getConfirmedCountsByEvent();
-        Event topEvent = null;
-        int topCount = 0;
-
-        for (Event event : eventService.getAllEvents()) {
-            int count = counts.getOrDefault(event.getId(), 0);
-            if (count > topCount) {
-                topCount = count;
-                topEvent = event;
-            }
-        }
-        return Optional.ofNullable(topEvent);
+        return registrationDAO.findMostPopularEvent();
     }
 
-    private Registration findExistingRegistration(int studentId, int eventId) {
-        List<Registration> eventRegistrations = registrationsByEventId.getOrDefault(eventId, List.of());
-        for (Registration registration : eventRegistrations) {
-            if (registration.getStudentId() == studentId) {
-                return registration;
-            }
+    private static void validatePositiveIds(int studentId, int eventId) {
+        if (studentId <= 0) {
+            throw new ResourceNotFoundException("Student ID must be positive: " + studentId);
         }
-        return null;
-    }
-
-    private Registration findActiveRegistration(int studentId, int eventId) {
-        Registration existing = findExistingRegistration(studentId, eventId);
-        if (existing != null && existing.getStatus() == Registration.Status.CONFIRMED) {
-            return existing;
+        if (eventId <= 0) {
+            throw new ResourceNotFoundException("Event ID must be positive: " + eventId);
         }
-        return null;
     }
 }

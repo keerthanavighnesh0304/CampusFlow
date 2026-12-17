@@ -1,35 +1,46 @@
 package com.campusflow.service;
 
+import com.campusflow.dao.AdminDAO;
 import com.campusflow.exception.AuthenticationException;
 import com.campusflow.exception.ResourceNotFoundException;
 import com.campusflow.exception.ValidationException;
 import com.campusflow.model.Admin;
 import com.campusflow.util.PasswordUtil;
 
-import java.time.LocalDateTime;
-import java.util.HashMap;
-import java.util.Map;
-
 /**
- * Handles administrator authentication and lookup using in-memory collections.
+ * Handles administrator authentication, provisioning, and lookup backed by {@link AdminDAO}.
  */
 public class AdminService {
 
-    private final Map<Integer, Admin> adminsById = new HashMap<>();
-    private final Map<String, Admin> adminsByUsername = new HashMap<>();
-    private int nextId = 1;
+    private static final String ENV_INIT_ADMIN_PASSWORD = "CAMPUSFLOW_INIT_ADMIN_PASSWORD";
 
-    /**
-     * Initializes the service with a default administrator account for console access.
-     */
+    private final AdminDAO adminDAO;
+
     public AdminService() {
-        registerAdmin("admin", "System Administrator", "admin@campusflow.edu", "admin123");
+        this(new AdminDAO());
+    }
+
+    public AdminService(AdminDAO adminDAO) {
+        this.adminDAO = adminDAO;
     }
 
     /**
-     * Registers an administrator account in memory.
+     * Creates an initial administrator row in MySQL if the admins table is currently empty.
      */
-    public final Admin registerAdmin(String username, String name, String email, String password) {
+    public void ensureDefaultAdminExists() {
+        if (adminDAO.count() == 0) {
+            String initialPassword = System.getenv(ENV_INIT_ADMIN_PASSWORD);
+            if (initialPassword == null || initialPassword.isBlank()) {
+                initialPassword = "admin123";
+            }
+            registerAdmin("admin", "System Administrator", "admin@campusflow.edu", initialPassword);
+        }
+    }
+
+    /**
+     * Registers and persists an administrator account.
+     */
+    public Admin registerAdmin(String username, String name, String email, String password) {
         if (username == null || username.isBlank()) {
             throw new ValidationException("Admin username must not be blank.");
         }
@@ -44,21 +55,17 @@ public class AdminService {
         }
 
         String normalizedUsername = username.trim().toLowerCase();
-        if (adminsByUsername.containsKey(normalizedUsername)) {
+        if (adminDAO.findByUsername(normalizedUsername).isPresent()) {
             throw new ValidationException("Admin username already exists: " + normalizedUsername);
         }
 
         Admin admin = new Admin(
-                nextId++,
                 normalizedUsername,
                 name.trim(),
                 email.trim().toLowerCase(),
-                PasswordUtil.hash(password),
-                LocalDateTime.now()
+                PasswordUtil.hash(password)
         );
-        adminsById.put(admin.getId(), admin);
-        adminsByUsername.put(normalizedUsername, admin);
-        return admin;
+        return adminDAO.save(admin);
     }
 
     /**
@@ -70,8 +77,10 @@ public class AdminService {
         }
 
         String normalizedUsername = username.trim().toLowerCase();
-        Admin admin = adminsByUsername.get(normalizedUsername);
-        if (admin == null || !PasswordUtil.verify(password, admin.getPasswordHash())) {
+        Admin admin = adminDAO.findByUsername(normalizedUsername)
+                .orElseThrow(() -> new AuthenticationException("Invalid admin username or password."));
+
+        if (!PasswordUtil.verify(password, admin.getPasswordHash())) {
             throw new AuthenticationException("Invalid admin username or password.");
         }
         return admin;
@@ -81,10 +90,10 @@ public class AdminService {
      * Finds an administrator by ID or throws ResourceNotFoundException if absent.
      */
     public Admin getAdminById(int adminId) {
-        Admin admin = adminsById.get(adminId);
-        if (admin == null) {
-            throw new ResourceNotFoundException("Admin not found with ID: " + adminId);
+        if (adminId <= 0) {
+            throw new ResourceNotFoundException("Admin ID must be positive: " + adminId);
         }
-        return admin;
+        return adminDAO.findById(adminId)
+                .orElseThrow(() -> new ResourceNotFoundException("Admin not found with ID: " + adminId));
     }
 }

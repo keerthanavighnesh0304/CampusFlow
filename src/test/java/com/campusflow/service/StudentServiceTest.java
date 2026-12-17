@@ -18,7 +18,7 @@ class StudentServiceTest {
 
     @BeforeEach
     void setUp() {
-        studentService = new StudentService();
+        studentService = new StudentService(new InMemoryTestDaos.InMemoryStudentDAO());
     }
 
     @Test
@@ -33,6 +33,7 @@ class StudentServiceTest {
         assertTrue(created.getId() > 0);
         assertEquals("aarav@campus.edu", created.getEmail());
         assertNotEquals("secret123", created.getPasswordHash());
+        assertTrue(created.getPasswordHash().startsWith("pbkdf2$"));
 
         Student loggedIn = studentService.login("aarav@campus.edu", "secret123");
         assertEquals(created.getId(), loggedIn.getId());

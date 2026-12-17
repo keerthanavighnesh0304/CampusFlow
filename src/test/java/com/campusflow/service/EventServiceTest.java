@@ -19,8 +19,9 @@ class EventServiceTest {
 
     @BeforeEach
     void setUp() {
-        AdminService adminService = new AdminService();
-        eventService = new EventService(adminService);
+        AdminService adminService = new AdminService(new InMemoryTestDaos.InMemoryAdminDAO());
+        adminService.ensureDefaultAdminExists();
+        eventService = new EventService(new InMemoryTestDaos.InMemoryEventDAO(), adminService);
         futureDate = LocalDateTime.now().plusDays(10).withNano(0);
     }
 

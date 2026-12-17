@@ -1,0 +1,7 @@
+# Copy this file to `db.properties` in the project root and fill in your local MySQL credentials.
+# Never commit `db.properties` to version control (it is excluded in .gitignore).
+# Alternatively, set environment variables: CAMPUSFLOW_DB_URL, CAMPUSFLOW_DB_USER, CAMPUSFLOW_DB_PASSWORD.
+
+db.url=jdbc:mysql://localhost:3306/campusflow?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+db.user=root
+db.password=CHANGE_ME
